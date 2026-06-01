@@ -7,8 +7,8 @@ describe("shapeTranscribeResponse", () => {
       results: {
         transcripts: [{ transcript: "Hello world" }],
         items: [
-          { start_time: "0.00", end_time: "0.50", alternatives: [{ content: "Hello" }], type: "pronunciation" },
-          { start_time: "0.50", end_time: "1.00", alternatives: [{ content: "world" }], type: "pronunciation" },
+          { start_time: "0.00", end_time: "0.50", alternatives: [{ content: "Hello", confidence: "0.95" }], type: "pronunciation" },
+          { start_time: "0.50", end_time: "1.00", alternatives: [{ content: "world", confidence: "0.90" }], type: "pronunciation" },
         ],
       },
     };
@@ -42,5 +42,64 @@ describe("shapeTranscribeResponse", () => {
     const res = shapeTranscribeResponse(json as any);
     expect(res.segments && res.segments.length).toBe(2);
     expect(res.segments && res.segments[0].speaker).toBe("spk_0");
+  });
+
+  it("extracts confidence as average across items", () => {
+    const json = {
+      results: {
+        transcripts: [{ transcript: "one two" }],
+        items: [
+          { start_time: "0.00", end_time: "0.50", alternatives: [{ content: "one", confidence: "0.80" }], type: "pronunciation" },
+          { start_time: "0.50", end_time: "1.00", alternatives: [{ content: "two", confidence: "1.00" }], type: "pronunciation" },
+        ],
+      },
+    };
+
+    const res = shapeTranscribeResponse(json as any);
+    expect(res.confidence).toBeCloseTo(0.9);
+  });
+
+  it("extracts durationSeconds from last timed item", () => {
+    const json = {
+      results: {
+        transcripts: [{ transcript: "hello." }],
+        items: [
+          { start_time: "0.00", end_time: "0.50", alternatives: [{ content: "hello" }], type: "pronunciation" },
+          { alternatives: [{ content: "." }], type: "punctuation" },
+        ],
+      },
+    };
+
+    const res = shapeTranscribeResponse(json as any);
+    expect(res.durationSeconds).toBe(0.5);
+  });
+
+  it("extracts detected language code", () => {
+    const json = {
+      results: {
+        transcripts: [{ transcript: "Bonjour" }],
+        items: [
+          { start_time: "0.00", end_time: "0.50", alternatives: [{ content: "Bonjour" }], type: "pronunciation" },
+        ],
+        language_code: "fr-FR",
+      },
+    };
+
+    const res = shapeTranscribeResponse(json as any);
+    expect(res.language).toBe("fr-FR");
+  });
+
+  it("returns undefined for confidence/duration/language when absent", () => {
+    const json = {
+      results: {
+        transcripts: [{ transcript: "hi" }],
+        items: [],
+      },
+    };
+
+    const res = shapeTranscribeResponse(json as any);
+    expect(res.confidence).toBeUndefined();
+    expect(res.durationSeconds).toBeUndefined();
+    expect(res.language).toBeUndefined();
   });
 });
