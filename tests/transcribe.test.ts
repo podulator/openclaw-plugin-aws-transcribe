@@ -170,5 +170,8 @@ describe("runTranscribe (aws-sdk-client-mock)", () => {
 
     const params = { mediaPath: FIXTURE, model: "default", maxBytes: 1000000, timeoutSeconds: 20, mediaFormat: "wav" };
     await expect(runTranscribe(api, { ...baseConfig, cleanup: true }, params, {})).rejects.toThrow(TranscribeJobFailedError);
+
+    const deleteCalls = s3Mock.commandCalls(DeleteObjectCommand);
+    expect(deleteCalls.length).toBe(1);
   });
 });

@@ -2,7 +2,7 @@ import fs from "fs/promises";
 import path from "path";
 import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import { TranscribeClient, StartTranscriptionJobCommand, GetTranscriptionJobCommand } from "@aws-sdk/client-transcribe";
-import { configSchema, PluginConfig } from "./config-schema.js";
+import { PluginConfig } from "./config-schema.js";
 import mapIso6391ToBcp47 from "./lang.js";
 import { shapeTranscribeResponse, TranscribeResult } from "./shape.js";
 import {
@@ -25,14 +25,20 @@ export type TranscribeParams = {
   mediaFormat: string;
 };
 
+async function cleanupAudioObject(s3: S3Client, bucket: string, key: string, api: any): Promise<void> {
+  try {
+    await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+  } catch (_) {
+    api.logger?.warn?.("cleanup: failed to delete audio object");
+  }
+}
+
 export async function runTranscribe(
   api: any,
-  rawConfig: unknown,
+  config: PluginConfig,
   params: TranscribeParams,
   ctx: any,
 ): Promise<TranscribeResult> {
-  const config = configSchema.parse(rawConfig ?? {});
-
   const region = config.region ?? process.env.AWS_REGION;
   const bucket = config.s3Bucket ?? process.env.TRANSCRIBE_S3_BUCKET;
   if (!region || !bucket) throw new MissingConfigError("Missing AWS region or S3 bucket", { region });
@@ -80,23 +86,28 @@ export async function runTranscribe(
   try {
     await transcribe.send(startCmd);
   } catch (err: any) {
-    throw new TranscribeJobFailedError(`failed to start job: ${err?.message}`);
+    await cleanupAudioObject(s3, bucket, audioKey, api);
+    throw new TranscribeJobFailedError(`failed to start job: ${err?.message}`, { jobName, s3Uri: audioS3Uri, region });
   }
 
   // Poll
   const start = Date.now();
-  const timeoutMs = params.timeoutSeconds * 1000 || config.defaultTimeoutSeconds * 1000;
+  const timeoutMs = (params.timeoutSeconds > 0 ? params.timeoutSeconds : config.defaultTimeoutSeconds) * 1000;
   let jobResult: any = null;
   while (true) {
     const elapsed = Date.now() - start;
     if (elapsed > timeoutMs) {
+      await cleanupAudioObject(s3, bucket, audioKey, api);
       throw new TranscribeJobTimeoutError("transcribe job timeout", { jobName, s3Uri: audioS3Uri });
     }
     const resp = await transcribe.send(new GetTranscriptionJobCommand({ TranscriptionJobName: jobName }));
     jobResult = resp.TranscriptionJob;
     const status = jobResult?.TranscriptionJobStatus;
     if (status === "COMPLETED") break;
-    if (status === "FAILED") throw new TranscribeJobFailedError(jobResult?.FailureReason ?? "unknown", { jobName });
+    if (status === "FAILED") {
+      await cleanupAudioObject(s3, bucket, audioKey, api);
+      throw new TranscribeJobFailedError(jobResult?.FailureReason ?? "unknown", { jobName });
+    }
     await new Promise(r => setTimeout(r, config.pollIntervalSeconds * 1000));
   }
 
