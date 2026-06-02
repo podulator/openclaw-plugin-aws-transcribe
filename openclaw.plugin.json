@@ -13,13 +13,7 @@
       "transcription",
       "audio",
       "model-provider"
-    ],
-    "requires": {
-      "env": [
-        "AWS_REGION",
-        "TRANSCRIBE_S3_BUCKET"
-      ]
-    }
+    ]
   },
   "configSchema": {
     "type": "object",
