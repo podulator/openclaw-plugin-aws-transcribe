@@ -1,87 +1,153 @@
 # openclaw-plugin-aws-transcribe
 
-Amazon Transcribe as an audio-transcription provider for OpenClaw's media
-pipeline. Once installed and configured, voice notes arriving via any
-OpenClaw channel (Signal, WhatsApp, Telegram, ...) are automatically
-transcribed by AWS Transcribe before the agent runs.
+An [OpenClaw](https://openclaw.ai) plugin that registers [Amazon Transcribe](https://aws.amazon.com/transcribe/) as an audio-transcription provider. Once installed and configured, voice notes arriving via any OpenClaw channel (Signal, WhatsApp, Telegram, etc.) are automatically transcribed via AWS Transcribe before the agent processes them.
 
-To build locally:
+## Requirements
+
+- Node.js 22+
+- An AWS account with access to Amazon Transcribe and S3
+- An S3 bucket for staging audio files during transcription
+- An IAM policy granting the required permissions (see [IAM Policy](#iam-policy) below)
+
+## Installation
 
 ```bash
-cd $(dirname "$0")
-npm install
-npm run build
+openclaw plugins install github:podulator/openclaw-plugin-aws-transcribe
 ```
 
-## How it wires into OpenClaw
+## Configuration
 
-The plugin registers two providers when it loads:
-
-1. **`registerMediaUnderstandingProvider`** — the inbound-audio surface used
-   by Deepgram, OpenAI and ElevenLabs. The gateway calls this for every
-   audio attachment it captures on a channel; the provider receives a
-   `{ buffer, fileName, mime, ... }` request and returns `{ text }`.
-   This is what actually transcribes Signal voice notes.
-2. **`registerProvider`** — legacy model-provider registration, retained so
-   any catalogue / config-UI tooling that still inspects model providers
-   keeps working. Same `runTranscribe` flow underneath.
-
-The manifest declares the contract up front so the gateway knows about the
-provider before the plugin instantiates:
+Add the plugin to your `openclaw.json`:
 
 ```json
-"contracts": {
-  "mediaUnderstandingProviders": ["aws-transcribe"]
+{
+  "plugins": {
+    "aws-transcribe": {
+      "region": "eu-west-1",
+      "s3Bucket": "my-transcribe-staging"
+    }
+  },
+  "tools": {
+    "media": {
+      "audio": {
+        "models": [{ "provider": "aws-transcribe", "model": "default" }]
+      }
+    }
+  }
 }
 ```
 
-Under the hood both registrations call into `runTranscribe` in
-`src/transcribe.ts`, which uploads the audio to S3, starts an AWS
-Transcribe batch job, polls until completion, fetches the transcript JSON,
-and reshapes it into the OpenClaw provider response.
+### Auth patterns
 
-The media-understanding adapter (`transcribeAudioBuffer`) accepts the
-buffer the gateway passes in, writes it to a temp file (cleaned up after
-the call), maps the mime type to an AWS `MediaFormat` (`audio/wav` → `wav`,
-`audio/mpeg` → `mp3`, `audio/mp4` / `audio/x-m4a` → `m4a`, ...) and then
-delegates to the existing flow. ogg / webm / opus get mapped to `mp4`
-because AWS Transcribe doesn't accept those containers natively — the
-gateway is expected to remux before calling the provider.
+The plugin supports three credential patterns. Use whichever fits your deployment.
 
-## Models
+#### 1. IAM role / instance profile (recommended)
 
-- `default` — fastest path, language auto-detection.
-- `diarize` — enables `ShowSpeakerLabels` so the response carries speaker
-  segments (`spk_0`, `spk_1`, ...).
-
-A model id can be passed per call via the SDK request, or wired in via the
-media-understanding pipeline's default-model config.
-
-## Credential Isolation
-
-By default the plugin uses the AWS SDK's standard credential chain (`~/.aws`, environment variables, EC2 instance metadata, etc.). This means it will pick up whatever credentials are present in the environment — including credentials intended for other AWS services such as Bedrock.
-
-To ring-fence the plugin's AWS access to a dedicated IAM identity, supply `accessKeyId` and `secretAccessKey` directly in the plugin config:
+If your server runs with an IAM role attached (EC2, ECS, Lambda, etc.), no credentials are needed in the config. The AWS SDK picks them up automatically.
 
 ```json
 "aws-transcribe": {
-  "accessKeyId": "$AWS_TRANSCRIBE_KEY",
-  "secretAccessKey": "$AWS_TRANSCRIBE_SECRET",
   "region": "eu-west-1",
   "s3Bucket": "my-transcribe-staging"
 }
 ```
 
-When both fields are present the S3Client and TranscribeClient are constructed with those credentials explicitly; the SDK default chain is not consulted for those clients.
+#### 2. Environment variables
 
-When either field is absent (the default) the SDK falls back to its normal resolution order — no change in behaviour.
+Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment before starting OpenClaw. The SDK resolves them from the default credential chain.
 
-**Recommended deployment pattern:** inject the credentials via environment variables in the openclaw-gateway systemd unit file and reference them with `$VAR_NAME` syntax in `openclaw.json`:
-
-```ini
-# /etc/systemd/system/openclaw-gateway.service (or ~/.config/systemd/user/...)
-Environment=AWS_TRANSCRIBE_KEY=AKIA...
-Environment=AWS_TRANSCRIBE_SECRET=...
+```bash
+export AWS_ACCESS_KEY_ID=AKIA...
+export AWS_SECRET_ACCESS_KEY=...
+openclaw start
 ```
 
-This keeps static keys out of config files while still scoping them to the transcription plugin only.
+#### 3. Explicit config keys
+
+For isolated credentials (e.g. when the host already has other AWS credentials in the environment and you want to scope this plugin to a dedicated IAM identity):
+
+```json
+"aws-transcribe": {
+  "region": "eu-west-1",
+  "s3Bucket": "my-transcribe-staging",
+  "accessKeyId": "$AWS_TRANSCRIBE_KEY",
+  "secretAccessKey": "$AWS_TRANSCRIBE_SECRET"
+}
+```
+
+When both fields are present, the plugin constructs its S3 and Transcribe clients with those credentials explicitly; the SDK default chain is not consulted.
+
+### Config reference
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `region` | string | `AWS_REGION` env | AWS region for S3 and Transcribe |
+| `s3Bucket` | string | `TRANSCRIBE_S3_BUCKET` env | S3 bucket for staging audio |
+| `s3Prefix` | string | `openclaw/transcribe/` | Key prefix for staged objects |
+| `pollIntervalSeconds` | number | `2.0` | How often to poll for job completion |
+| `defaultTimeoutSeconds` | number | `300` | Max seconds to wait for a transcription job |
+| `cleanup` | boolean | `true` | Delete S3 objects after fetching the transcript |
+| `maxAudioMinutes` | number | `60` | Reject audio files longer than this |
+| `accessKeyId` | string | — | Explicit AWS access key (optional) |
+| `secretAccessKey` | string | — | Explicit AWS secret key (optional) |
+
+### Model variants
+
+| Model | Description |
+|---|---|
+| `default` | Fastest path, no speaker diarization |
+| `diarize` | Enables speaker labels in the transcript |
+
+## IAM Policy
+
+The plugin requires these permissions on the S3 bucket and Transcribe service:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"],
+      "Resource": "arn:aws:s3:::<TRANSCRIBE_S3_BUCKET>/openclaw/transcribe/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "transcribe:StartTranscriptionJob",
+        "transcribe:GetTranscriptionJob"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+Replace `<TRANSCRIBE_S3_BUCKET>` with your bucket name.
+
+## Troubleshooting
+
+**`AccessDenied` on S3 upload**
+The IAM identity doesn't have `s3:PutObject` on the configured bucket/prefix. Check the IAM policy and that `s3Bucket` + `s3Prefix` match the `Resource` in the policy.
+
+**`AccessDenied` on Transcribe**
+Missing `transcribe:StartTranscriptionJob` or `transcribe:GetTranscriptionJob`. Ensure both actions are in the policy.
+
+**`The bucket is in this region` / region mismatch**
+The S3 bucket and Transcribe job must be in the same region. Set `region` explicitly in the plugin config rather than relying on the environment.
+
+**`OversizedAudioError`**
+The audio file exceeds `maxAudioMinutes` (default 60 min). Increase the limit in config if needed.
+
+**`TranscribeJobTimeoutError`**
+The job didn't complete within `defaultTimeoutSeconds`. Increase the timeout or check the Transcribe console for job failures.
+
+**`UnsupportedLanguageError`**
+Amazon Transcribe doesn't support the detected language. Check the [Transcribe supported languages list](https://docs.aws.amazon.com/transcribe/latest/dg/supported-languages.html).
+
+**No transcript appearing in messages**
+Confirm `tools.media.audio.models` includes `{ "provider": "aws-transcribe", ... }` in `openclaw.json` and that the plugin is listed in `openclaw plugins list`.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
