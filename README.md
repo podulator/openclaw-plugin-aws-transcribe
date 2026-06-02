@@ -125,6 +125,32 @@ The plugin requires these permissions on the S3 bucket and Transcribe service:
 
 Replace `<TRANSCRIBE_S3_BUCKET>` with your bucket name.
 
+## Security
+
+This plugin moves audio out of OpenClaw and into AWS, so it's worth being explicit about where it goes and how it authenticates. There are no surprises here, but the openclaw security scanner flags both behaviours by design — read this before installing.
+
+### Data egress
+
+Incoming voice notes are uploaded to S3 so AWS Transcribe can reach them. Specifically:
+
+- Audio is uploaded to **the S3 bucket you configure** (`s3Bucket`), in **your own AWS account**.
+- The object is used solely as input to a Transcribe job in your account.
+- Once the transcript is fetched, the staged object is **deleted from S3** — unless you have set `cleanup: false`, in which case it stays under `s3Prefix` for you to manage.
+- No audio is sent to any third-party service. The only network egress is to AWS S3 and AWS Transcribe in the region you configure.
+
+The openclaw security scanner reports this code path as `[potential-exfiltration]` because the plugin reads media bytes and sends them out over the network. That label is **expected and correct** — it accurately describes the behaviour. It is not a bug or a vulnerability; it's the whole point of the plugin. If uploading audio to your own AWS account is not acceptable for your deployment, do not install this plugin.
+
+### Credential model
+
+The `accessKeyId` and `secretAccessKey` fields in the plugin config are **optional**.
+
+- **When omitted** (the recommended default), the plugin uses the standard AWS SDK credential chain: `~/.aws/credentials`, the `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` environment variables, IAM instance roles, ECS/EKS task roles, and so on. Whatever the SDK would normally pick up.
+- **When set explicitly**, the plugin constructs its S3 and Transcribe clients with those credentials directly, and the SDK default chain is not consulted for this plugin.
+
+The explicit fields exist for **credential isolation**, not because they're required. The typical use case: another part of the same OpenClaw process (e.g. a Bedrock plugin) is already authenticated with a different AWS identity via the default chain, and you want this plugin to use a separate, narrowly-scoped IAM principal without disturbing that. Setting `accessKeyId` / `secretAccessKey` here scopes the S3 and Transcribe clients to those credentials only; the rest of the process is unaffected.
+
+If you don't have that constraint, leave both fields unset and let the SDK chain do its job — fewer secrets in config files is always better.
+
 ## Troubleshooting
 
 **`AccessDenied` on S3 upload**
