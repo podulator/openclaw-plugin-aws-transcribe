@@ -47,5 +47,8 @@
         "type": "string"
       }
     }
+  },
+  "activation": {
+    "onStartup": true
   }
 }
