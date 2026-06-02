@@ -82,7 +82,7 @@ openclaw-plugin-aws-transcribe/
 ├── dist/                        # build output (gitignored)
 └── .github/
     └── workflows/
-        └── ci.yml               # lint, type-check, test
+        └── ci.yml               # CI: typecheck + test (runs on push/PR to main)
 ```
 
 ## 6. Plugin manifest (`openclaw.plugin.json`)
