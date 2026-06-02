@@ -1,0 +1,65 @@
+{
+  "id": "aws-transcribe",
+  "name": "Amazon Transcribe Provider",
+  "version": "0.1.0",
+  "description": "Amazon Transcribe as an audio-transcription provider for OpenClaw's media pipeline.",
+  "main": "dist/index.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "openclaw": {
+    "categories": [
+      "speech",
+      "transcription",
+      "audio",
+      "model-provider"
+    ]
+  },
+  "contracts": {
+    "mediaUnderstandingProviders": ["aws-transcribe"]
+  },
+  "mediaUnderstandingProviderMetadata": {
+    "aws-transcribe": {
+      "capabilities": ["audio"],
+      "defaultModels": {
+        "audio": "default"
+      }
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "region": {
+        "type": "string"
+      },
+      "s3Bucket": {
+        "type": "string"
+      },
+      "s3Prefix": {
+        "type": "string"
+      },
+      "pollIntervalSeconds": {
+        "type": "number"
+      },
+      "defaultTimeoutSeconds": {
+        "type": "number"
+      },
+      "cleanup": {
+        "type": "boolean"
+      },
+      "maxAudioMinutes": {
+        "type": "number"
+      },
+      "accessKeyId": {
+        "type": "string"
+      },
+      "secretAccessKey": {
+        "type": "string"
+      }
+    }
+  },
+  "activation": {
+    "onStartup": true
+  }
+}
