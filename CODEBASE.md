@@ -3,6 +3,8 @@
 
 A TypeScript OpenClaw plugin that registers Amazon Transcribe as an audio-transcription provider. Once installed and configured, voice notes arriving via any OpenClaw channel (Signal, WhatsApp, Telegram, etc.) are automatically transcribed via AWS Transcribe before the agent runs.
 
+> **Version:** 0.1.0 — MIT licensed, ready for public npm publish.
+
 > **Supersedes** [[whisper-transcribe-shim-spec]]. The old spec assumed a skill packaging and a Whisper-API HTTP shape; both turned out to be wrong (see §1). The algorithm, mapping rules, and response-shape research from the old spec remain valid as background — see [[whisper-transcribe-openclaw-wrapper]].
 
 ## 1. Why this spec exists (vs the superseded one)
