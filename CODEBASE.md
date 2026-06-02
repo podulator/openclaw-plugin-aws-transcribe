@@ -500,6 +500,40 @@ These need to be resolved during implementation by reading SDK types or testing 
 5. **What happens on partial success (e.g. transcript fetched but cleanup fails)?** Should we return the transcript and log the cleanup error, or throw?
 6. **Region defaulting** — if `config.region` is unset and `AWS_REGION` is unset, should the plugin error out or fall back to a hardcoded default? Recommend: error out with a clear message.
 
+## 19. Poll error resilience (implemented)
+
+The poll loop in `src/transcribe.ts` wraps `GetTranscriptionJobCommand` in a try/catch with a `pollErrors` counter:
+
+- Transient errors (non-`TranscribeJobFailedError`) are logged as warnings and retried.
+- After 3 consecutive poll failures the audio object is cleaned up and `TranscribeJobFailedError` is thrown with a message indicating poll failure.
+- A successful poll resets the counter to 0.
+
+```ts
+let pollErrors = 0;
+const MAX_POLL_ERRORS = 3;
+// ...inside while (true):
+try {
+  const resp = await transcribe.send(new GetTranscriptionJobCommand(...));
+  pollErrors = 0;
+  // handle COMPLETED / FAILED
+} catch (err: any) {
+  if (err instanceof TranscribeJobFailedError) throw err;
+  pollErrors++;
+  api.logger?.warn?.(...);
+  if (pollErrors >= MAX_POLL_ERRORS) { cleanup; throw; }
+}
+```
+
+## 20. Explicit credential config (implemented)
+
+`src/config-schema.ts` exposes two optional fields:
+- `accessKeyId: z.string().optional()`
+- `secretAccessKey: z.string().optional()`
+
+When both are present, `S3Client` and `TranscribeClient` receive a `credentials` object directly, ring-fencing them from the AWS SDK default credential chain. When absent the SDK resolves credentials normally (`~/.aws`, environment, instance metadata).
+
+See README §Credential Isolation for deployment instructions.
+
 ## Glossary
 
 - **Audio pipeline / audio node** — OpenClaw's built-in `tools.media.audio` runtime that intercepts incoming audio attachments from any channel and runs them through ordered transcription `models[]` entries.

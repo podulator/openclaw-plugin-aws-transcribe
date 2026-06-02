@@ -8,6 +8,8 @@ export const configSchema = z.object({
   defaultTimeoutSeconds: z.number().min(10).default(300),
   cleanup: z.boolean().default(true),
   maxAudioMinutes: z.number().min(1).default(60),
+  accessKeyId: z.string().optional(),
+  secretAccessKey: z.string().optional(),
 }).strict();
 
 export type PluginConfig = z.infer<typeof configSchema>;

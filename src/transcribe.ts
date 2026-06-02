@@ -53,8 +53,12 @@ export async function runTranscribe(
   const allowed = new Set(["mp3", "wav", "m4a", "flac", "mp4"]);
   if (!allowed.has(params.mediaFormat.toLowerCase())) throw new InvalidAudioFormatError("unsupported mediaFormat", {});
 
-  const s3 = new S3Client({ region });
-  const transcribe = new TranscribeClient({ region });
+  const credentialOptions = config.accessKeyId && config.secretAccessKey
+    ? { credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey } }
+    : {};
+
+  const s3 = new S3Client({ region, ...credentialOptions });
+  const transcribe = new TranscribeClient({ region, ...credentialOptions });
 
   const jobName = `openclaw-${Date.now()}-${path.basename(params.mediaPath).replace(/[^a-zA-Z0-9.-]/g, "-")}`;
   const keyPrefix = config.s3Prefix || "openclaw/transcribe/";
@@ -94,19 +98,32 @@ export async function runTranscribe(
   const start = Date.now();
   const timeoutMs = (params.timeoutSeconds > 0 ? params.timeoutSeconds : config.defaultTimeoutSeconds) * 1000;
   let jobResult: any = null;
+  let pollErrors = 0;
+  const MAX_POLL_ERRORS = 3;
   while (true) {
     const elapsed = Date.now() - start;
     if (elapsed > timeoutMs) {
       await cleanupAudioObject(s3, bucket, audioKey, api);
       throw new TranscribeJobTimeoutError("transcribe job timeout", { jobName, s3Uri: audioS3Uri });
     }
-    const resp = await transcribe.send(new GetTranscriptionJobCommand({ TranscriptionJobName: jobName }));
-    jobResult = resp.TranscriptionJob;
-    const status = jobResult?.TranscriptionJobStatus;
-    if (status === "COMPLETED") break;
-    if (status === "FAILED") {
-      await cleanupAudioObject(s3, bucket, audioKey, api);
-      throw new TranscribeJobFailedError(jobResult?.FailureReason ?? "unknown", { jobName });
+    try {
+      const resp = await transcribe.send(new GetTranscriptionJobCommand({ TranscriptionJobName: jobName }));
+      pollErrors = 0;
+      jobResult = resp.TranscriptionJob;
+      const status = jobResult?.TranscriptionJobStatus;
+      if (status === "COMPLETED") break;
+      if (status === "FAILED") {
+        await cleanupAudioObject(s3, bucket, audioKey, api);
+        throw new TranscribeJobFailedError(jobResult?.FailureReason ?? "unknown", { jobName });
+      }
+    } catch (err: any) {
+      if (err instanceof TranscribeJobFailedError) throw err;
+      pollErrors++;
+      api.logger?.warn?.(`poll error ${pollErrors}/${MAX_POLL_ERRORS}: ${err?.message}`);
+      if (pollErrors >= MAX_POLL_ERRORS) {
+        await cleanupAudioObject(s3, bucket, audioKey, api);
+        throw new TranscribeJobFailedError(`poll failed after ${MAX_POLL_ERRORS} errors: ${err?.message}`, { jobName });
+      }
     }
     await new Promise(r => setTimeout(r, config.pollIntervalSeconds * 1000));
   }

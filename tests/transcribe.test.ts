@@ -174,4 +174,69 @@ describe("runTranscribe (aws-sdk-client-mock)", () => {
     const deleteCalls = s3Mock.commandCalls(DeleteObjectCommand);
     expect(deleteCalls.length).toBe(1);
   });
+
+  it("transient_poll_errors_recover — 2 errors then COMPLETED → success", async () => {
+    s3Mock.on(PutObjectCommand).resolves({});
+    s3Mock.on(GetObjectCommand).resolves({ Body: makeTranscriptBody("Recovered") as any });
+    s3Mock.on(DeleteObjectCommand).resolves({});
+
+    transcribeMock.on(StartTranscriptionJobCommand).resolves({});
+    let pollCount = 0;
+    transcribeMock.on(GetTranscriptionJobCommand).callsFake(() => {
+      pollCount++;
+      if (pollCount <= 2) throw new Error("transient network error");
+      return Promise.resolve({
+        TranscriptionJob: {
+          TranscriptionJobStatus: "COMPLETED",
+          Transcript: { TranscriptFileUri: "https://my-bucket.s3.us-west-2.amazonaws.com/openclaw/transcribe/job/transcript.json" },
+        },
+      });
+    });
+
+    const params = { mediaPath: FIXTURE, model: "default", language: "en", maxBytes: 1000000, timeoutSeconds: 20, mediaFormat: "wav" };
+    const res = await runTranscribe(api, baseConfig, params, {});
+    expect(res.transcript).toBe("Recovered");
+    expect(pollCount).toBe(3);
+  });
+
+  it("max_poll_errors — 3 consecutive errors → throws TranscribeJobFailedError + cleanup", async () => {
+    s3Mock.on(PutObjectCommand).resolves({});
+    s3Mock.on(DeleteObjectCommand).resolves({});
+
+    transcribeMock.on(StartTranscriptionJobCommand).resolves({});
+    transcribeMock.on(GetTranscriptionJobCommand).rejects(new Error("network failure"));
+
+    const params = { mediaPath: FIXTURE, model: "default", maxBytes: 1000000, timeoutSeconds: 20, mediaFormat: "wav" };
+    await expect(runTranscribe(api, baseConfig, params, {})).rejects.toThrow(TranscribeJobFailedError);
+    await expect(runTranscribe(api, baseConfig, params, {})).rejects.toThrow("poll failed after 3 errors");
+
+    // cleanup called: audio object deleted
+    expect(s3Mock.commandCalls(DeleteObjectCommand).length).toBeGreaterThan(0);
+  });
+
+  it("explicit_credentials — passes accessKeyId/secretAccessKey to S3Client and TranscribeClient", async () => {
+    // We can't inspect the SDK client constructor args directly with aws-sdk-client-mock,
+    // but we can verify the call succeeds end-to-end with explicit credentials set in config
+    s3Mock.on(PutObjectCommand).resolves({});
+    s3Mock.on(GetObjectCommand).resolves({ Body: makeTranscriptBody("Credentialed") as any });
+    s3Mock.on(DeleteObjectCommand).resolves({});
+
+    transcribeMock.on(StartTranscriptionJobCommand).resolves({});
+    transcribeMock.on(GetTranscriptionJobCommand).resolves({
+      TranscriptionJob: {
+        TranscriptionJobStatus: "COMPLETED",
+        Transcript: { TranscriptFileUri: "https://my-bucket.s3.us-west-2.amazonaws.com/openclaw/transcribe/job/transcript.json" },
+      },
+    });
+
+    const configWithCreds = {
+      ...baseConfig,
+      accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+      secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    };
+
+    const params = { mediaPath: FIXTURE, model: "default", language: "en", maxBytes: 1000000, timeoutSeconds: 20, mediaFormat: "wav" };
+    const res = await runTranscribe(api, configWithCreds, params, {});
+    expect(res.transcript).toBe("Credentialed");
+  });
 });
