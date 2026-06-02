@@ -563,3 +563,49 @@ See README §Credential Isolation for deployment instructions.
 > [!info] Last verified
 > OpenClaw audio pipeline + Plugin SDK + Transcribe API checked on 2026-06-01.
  
+
+## 21. Pending: mediaUnderstanding provider registration (task #391)
+
+**Finding (2026-06-02):** The plugin currently calls `api.registerProvider()` which registers it as a generic provider. This does NOT wire it into the inbound audio pipeline — Signal/WhatsApp/Telegram voice notes are received but not routed through the plugin.
+
+The correct API is `api.registerMediaUnderstandingProvider()`, which is what Deepgram, OpenAI, ElevenLabs, and other audio-capable plugins use. Without this, OpenClaw never selects the plugin to handle audio attachments.
+
+### Required changes
+
+**`src/provider.ts`** — replace `api.registerProvider()` with:
+
+```ts
+api.registerMediaUnderstandingProvider({
+  id: "aws-transcribe",
+  capabilities: ["audio"],
+  transcribeAudio: async (req) => {
+    // req shape: verify against SDK docs/types
+    // call existing transcription logic from transcribe.ts
+    const text = await transcribeAudioBuffer(req, config, api);
+    return { text };
+  },
+});
+```
+
+Check SDK docs for exact `req` shape (likely `buffer`, `mimeType`, `url`, or `filePath`). Adapt `transcribe.ts` to accept whatever the req provides — keep the S3 upload → Transcribe job flow intact.
+
+**`openclaw.plugin.json`** — add contracts declaration:
+
+```json
+"contracts": {
+  "mediaUnderstandingProviders": ["aws-transcribe"]
+}
+```
+
+This tells the gateway at manifest-load time (before runtime) that this plugin owns the `aws-transcribe` media understanding provider.
+
+### Auth method id error (also task #391)
+
+Gateway logs at startup: `[ERROR] provider "aws-transcribe" auth method missing id`
+
+The auth method object in the provider registration is missing an `id` field. Add `id: "aws-transcribe-config"` (or similar) to silence it.
+
+### Reference
+
+- SDK docs: `/home/mat/.npm-global/lib/node_modules/openclaw/docs/plugins/sdk-provider-plugins.md` — search `registerMediaUnderstandingProvider`
+- Plugin inventory for examples: `/home/mat/.npm-global/lib/node_modules/openclaw/docs/plugins/plugin-inventory.md`
