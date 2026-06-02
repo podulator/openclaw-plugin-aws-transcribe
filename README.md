@@ -1,6 +1,9 @@
 # openclaw-plugin-aws-transcribe
 
-Minimal scaffold implementing build steps described in AGENTS.md.
+Amazon Transcribe as an audio-transcription provider for OpenClaw's media
+pipeline. Once installed and configured, voice notes arriving via any
+OpenClaw channel (Signal, WhatsApp, Telegram, ...) are automatically
+transcribed by AWS Transcribe before the agent runs.
 
 To build locally:
 
@@ -9,6 +12,50 @@ cd $(dirname "$0")
 npm install
 npm run build
 ```
+
+## How it wires into OpenClaw
+
+The plugin registers two providers when it loads:
+
+1. **`registerMediaUnderstandingProvider`** — the inbound-audio surface used
+   by Deepgram, OpenAI and ElevenLabs. The gateway calls this for every
+   audio attachment it captures on a channel; the provider receives a
+   `{ buffer, fileName, mime, ... }` request and returns `{ text }`.
+   This is what actually transcribes Signal voice notes.
+2. **`registerProvider`** — legacy model-provider registration, retained so
+   any catalogue / config-UI tooling that still inspects model providers
+   keeps working. Same `runTranscribe` flow underneath.
+
+The manifest declares the contract up front so the gateway knows about the
+provider before the plugin instantiates:
+
+```json
+"contracts": {
+  "mediaUnderstandingProviders": ["aws-transcribe"]
+}
+```
+
+Under the hood both registrations call into `runTranscribe` in
+`src/transcribe.ts`, which uploads the audio to S3, starts an AWS
+Transcribe batch job, polls until completion, fetches the transcript JSON,
+and reshapes it into the OpenClaw provider response.
+
+The media-understanding adapter (`transcribeAudioBuffer`) accepts the
+buffer the gateway passes in, writes it to a temp file (cleaned up after
+the call), maps the mime type to an AWS `MediaFormat` (`audio/wav` → `wav`,
+`audio/mpeg` → `mp3`, `audio/mp4` / `audio/x-m4a` → `m4a`, ...) and then
+delegates to the existing flow. ogg / webm / opus get mapped to `mp4`
+because AWS Transcribe doesn't accept those containers natively — the
+gateway is expected to remux before calling the provider.
+
+## Models
+
+- `default` — fastest path, language auto-detection.
+- `diarize` — enables `ShowSpeakerLabels` so the response carries speaker
+  segments (`spk_0`, `spk_1`, ...).
+
+A model id can be passed per call via the SDK request, or wired in via the
+media-understanding pipeline's default-model config.
 
 ## Credential Isolation
 

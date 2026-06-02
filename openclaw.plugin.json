@@ -15,6 +15,17 @@
       "model-provider"
     ]
   },
+  "contracts": {
+    "mediaUnderstandingProviders": ["aws-transcribe"]
+  },
+  "mediaUnderstandingProviderMetadata": {
+    "aws-transcribe": {
+      "capabilities": ["audio"],
+      "defaultModels": {
+        "audio": "default"
+      }
+    }
+  },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

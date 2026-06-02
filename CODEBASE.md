@@ -609,3 +609,67 @@ The auth method object in the provider registration is missing an `id` field. Ad
 
 - SDK docs: `/home/mat/.npm-global/lib/node_modules/openclaw/docs/plugins/sdk-provider-plugins.md` — search `registerMediaUnderstandingProvider`
 - Plugin inventory for examples: `/home/mat/.npm-global/lib/node_modules/openclaw/docs/plugins/plugin-inventory.md`
+
+### Resolution (task #391, implemented)
+
+The three fixes above are now in place. Summary of the actual implementation:
+
+**`src/provider.ts`** now exports two factories:
+
+- `createTranscribeProvider(api, config)` — the legacy `registerProvider` shape.
+  Kept for backwards compatibility, and now exposes a stable `id: "aws-transcribe-config"` on its single auth method to silence the `auth method missing id` gateway error.
+- `createMediaUnderstandingProvider(api, config)` — returns the SDK shape
+  `{ id: "aws-transcribe", capabilities: ["audio"], defaultModels: { audio: "default" }, transcribeAudio }`.
+  This is what the gateway calls for inbound voice notes.
+
+**`src/transcribe.ts`** gains two helpers without changing `runTranscribe`:
+
+- `inferMediaFormat({ mime?, fileName? })` — maps incoming Signal/WhatsApp mime
+  types (`audio/wav`, `audio/mpeg`, `audio/mp4`, `audio/x-m4a`, `audio/ogg`,
+  `audio/webm`, ...) to the AWS Transcribe `MediaFormat` enum. ogg/webm/opus
+  fall back to `mp4` because AWS Transcribe doesn't accept the native
+  containers; the gateway is responsible for remuxing.
+- `transcribeAudioBuffer(req, config, api)` — adapter that takes the SDK's
+  `AudioTranscriptionRequest` (`buffer`, `fileName`, `mime`, `model`,
+  `language`, `timeoutMs`), writes the buffer to a temp file (via
+  `os.tmpdir()` + `fs.mkdtemp`), calls the existing `runTranscribe` flow,
+  cleans up the temp file, and returns `{ text, model? }`.
+
+The temp-file detour exists because `runTranscribe` is built around an
+on-disk `mediaPath`. Rewriting the S3 upload to take a buffer directly is
+possible, but the temp-file approach kept the existing test suite untouched
+and isolates the new code surface to a single well-tested adapter.
+
+**`src/index.ts`** now registers both providers. `registerMediaUnderstandingProvider`
+is treated as optional on the API — if a host runtime doesn't expose it, the
+plugin logs a warning and registers only the legacy provider, so the plugin
+keeps loading on older OpenClaw builds.
+
+**`openclaw.plugin.json`** declares both:
+
+```json
+"contracts": {
+  "mediaUnderstandingProviders": ["aws-transcribe"]
+},
+"mediaUnderstandingProviderMetadata": {
+  "aws-transcribe": {
+    "capabilities": ["audio"],
+    "defaultModels": { "audio": "default" }
+  }
+}
+```
+
+`mediaUnderstandingProviderMetadata` mirrors what the bundled Deepgram
+manifest exposes, so the gateway can surface capabilities at manifest-load
+time without instantiating the provider.
+
+**Tests** added in `tests/media-understanding.test.ts`:
+8 cases covering `inferMediaFormat` (mime + filename + fallback),
+`createMediaUnderstandingProvider` shape, end-to-end buffer→S3→Transcribe→text
+flow via `aws-sdk-client-mock`, the diarize model path, and mime-only
+format inference. `tests/index.test.ts` was extended to cover the dual
+registration, the auth-method id, and the legacy-host warning path.
+
+Verified locally:
+- `npm run typecheck` — clean
+- `npm test` — 31 / 31 passing
